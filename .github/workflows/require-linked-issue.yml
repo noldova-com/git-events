@@ -1,0 +1,21 @@
+# @license
+# Copyright (c) Noldova.
+#
+# This source code is licensed under the license found in the
+# LICENSE file in the root directory of this source tree.
+
+name: PR
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  issues: read
+  pull-requests: read
+
+jobs:
+  check:
+    name: Check
+    uses: noldova-com/.github/.github/workflows/linked-issue.yml@533bc386e1bff6ef088cfa1d52473f1973a6e4eb # v2.63.4

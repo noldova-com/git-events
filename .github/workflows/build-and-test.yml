@@ -1,0 +1,162 @@
+# @license
+# Copyright (c) Noldova.
+#
+# This source code is licensed under the license found in the
+# LICENSE file in the root directory of this source tree.
+
+name: Build and test
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            runner: ubuntu-24.04
+          - name: Windows x64
+            runner: windows-2025
+          - name: macOS arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+      - run: npm run check
+      - run: npm test
+
+  image:
+    name: Build and start the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --build-arg "VERSION=$GITHUB_SHA" --tag git-events:checked .
+
+      - name: Start it with 2 GB of memory
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/secrets"
+          openssl rand -hex 32 > "$RUNNER_TEMP/secrets/github-webhook-secret"
+          chmod -R a+rX "$RUNNER_TEMP/secrets"
+          docker run --detach --name relay --memory 2g --memory-swap 2g --read-only --cap-drop ALL --publish 127.0.0.1:8080:8080 \
+            --volume "$RUNNER_TEMP/secrets:/secrets:ro" --env GIT_EVENTS_SECRETS=/secrets \
+            --env GIT_EVENTS_GITHUB_APP_ID=1 --env GIT_EVENTS_ADDRESS_HEADER=X-Forwarded-For git-events:checked
+
+      - name: Check /health
+        run: |
+          set -euo pipefail
+          health=$(curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/health)
+          echo "$health"
+          jq --exit-status --arg version "$GITHUB_SHA" '.version == $version' <<< "$health"
+
+      - name: Check the memory limit and the heap limit
+        run: |
+          set -euo pipefail
+          memory=$(docker exec relay cat /sys/fs/cgroup/memory.max)
+          flag=$(docker exec relay cat /proc/1/cmdline | tr '\0' '\n' | grep '^--max-old-space-size=')
+          heap=$(docker exec relay node "$flag" --print "Math.round(require('node:v8').getHeapStatistics().heap_size_limit / 1048576)")
+          echo "Memory limit $memory bytes, $flag, heap limit $heap MB."
+          [ "$memory" = 2147483648 ]
+          [ "$flag" = --max-old-space-size=1400 ]
+          [ "$heap" -ge 1400 ] && [ "$heap" -le 1600 ]
+
+      - name: Check that it stops by itself
+        run: |
+          set -euo pipefail
+          docker stop --time 20 relay
+          state=$(docker inspect relay --format 'exit {{.State.ExitCode}}, out of memory {{.State.OOMKilled}}')
+          echo "$state"
+          [ "$state" = 'exit 0, out of memory false' ]
+
+      - name: Show the relay's log
+        if: always()
+        run: docker logs relay
+
+      - name: Save the checked image
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save git-events:checked | gzip > "$RUNNER_TEMP/git-events.tar.gz"
+
+      - name: Keep it for the publish job
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: git-events-image
+          path: ${{ runner.temp }}/git-events.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  passed:
+    name: All targets
+    needs: [test, image]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    env:
+      TEST: ${{ needs.test.result }}
+      IMAGE: ${{ needs.image.result }}
+    steps:
+      - name: Check that the tests and the image passed
+        run: |
+          echo "Tests: $TEST. Image: $IMAGE."
+          [ "$TEST" = success ] && [ "$IMAGE" = success ]
+
+  publish:
+    name: Publish the checked image
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [test, image, passed]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/noldova-com/git-events
+    steps:
+      - name: Take the checked image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: git-events-image
+          path: ${{ runner.temp }}/image
+
+      - name: Push it under its commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gunzip --stdout "$RUNNER_TEMP/image/git-events.tar.gz" | docker load
+          docker tag git-events:checked "$IMAGE:$GITHUB_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker logout ghcr.io

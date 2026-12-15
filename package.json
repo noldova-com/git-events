@@ -1,0 +1,31 @@
+{
+  "name": "@noldova/git-events",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The live-updates relay: it checks each Git host's webhook delivery, turns it into a bare notice, and passes it to the TeamRun apps subscribed to that repository.",
+  "type": "module",
+  "license": "MIT",
+  "packageManager": "npm@11.21.3",
+  "engines": {
+    "node": "26.14.0",
+    "npm": "11.21.3"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "check": "tsc -p tsconfig.json",
+    "test": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@noldova/context.core": "0.0.20",
+    "@noldova/context.exceptions": "0.0.20",
+    "@noldova/context.json": "0.0.20",
+    "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "@types/ws": "8.18.2",
+    "@vitest/coverage-v8": "5.0.3",
+    "typescript": "6.0.3",
+    "vitest": "5.0.3"
+  }
+}
