@@ -117,7 +117,7 @@ jobs:
           if-no-files-found: error
 
   passed:
-    name: All targets
+    name: Build and test / All targets
     needs: [test, image]
     if: always()
     runs-on: ubuntu-24.04
